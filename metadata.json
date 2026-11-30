@@ -1,0 +1,6 @@
+{
+  "name": "APR Digital Pro Telecom",
+  "description": "Análise Preliminar de Risco (NR-01, NR-10 e NR-35) para equipes de campo em telecomunicações, com modo offline, evidências fotográficas, assinatura digital e envio automático por e-mail.",
+  "requestFramePermissions": ["geolocation", "camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

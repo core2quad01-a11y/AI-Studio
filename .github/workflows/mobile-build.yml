@@ -1,0 +1,196 @@
+name: Build Mobile (Android APK & iOS)
+
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: 'Plataforma alvo (android, ios ou both)'
+        required: true
+        default: 'android'
+        type: choice
+        options:
+          - android
+          - ios
+          - both
+      server_url:
+        description: 'URL HTTPS do servidor em nuvem (VITE_API_BASE_URL)'
+        required: false
+        default: ''
+        type: string
+      require_activation:
+        description: 'Exigir chave de ativação do Painel Mestre (true/false)'
+        required: true
+        default: 'true'
+        type: choice
+        options:
+          - 'true'
+          - 'false'
+      app_name:
+        description: 'Nome exibido no aplicativo'
+        required: false
+        default: 'APR Digital Pro'
+        type: string
+      app_id:
+        description: 'Identificador reverso (ex: br.com.infolic.aprdigital)'
+        required: false
+        default: 'br.com.infolic.aprdigital'
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mobile-build-${{ github.ref }}-${{ inputs.platform || 'android' }}
+  cancel-in-progress: false
+
+jobs:
+  build-android:
+    name: Build Android APK (Capacitor)
+    if: ${{ (inputs.platform || 'android') == 'android' || inputs.platform == 'both' }}
+    runs-on: ubuntu-latest
+    env:
+      VITE_API_BASE_URL: ${{ inputs.server_url || vars.VITE_API_BASE_URL || secrets.VITE_API_BASE_URL }}
+      VITE_REQUIRE_ACTIVATION: ${{ inputs.require_activation || vars.VITE_REQUIRE_ACTIVATION || 'true' }}
+      CAP_APP_NAME: ${{ inputs.app_name || vars.CAP_APP_NAME || 'APR Digital Pro' }}
+      CAP_APP_ID: ${{ inputs.app_id || vars.CAP_APP_ID || 'br.com.infolic.aprdigital' }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Java 21 (Gradle / Capacitor Android)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Install project dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Install Capacitor Android toolchain
+        run: |
+          npm install --no-save --no-audit --no-fund @capacitor/core @capacitor/android
+          npm install --no-save --no-audit --no-fund -D @capacitor/cli
+
+      - name: Build web bundle for mobile
+        run: npm run build
+
+      - name: Configure and sync Capacitor Android project
+        run: |
+          rm -f capacitor.config.ts
+          node --input-type=commonjs -e '
+            const fs = require("fs");
+            const appId = (process.env.CAP_APP_ID || "br.com.infolic.aprdigital").replace(/[^a-zA-Z0-9._]/g, "");
+            const appName = (process.env.CAP_APP_NAME || "APR Digital Pro").replace(/["\\]/g, "").slice(0, 60);
+            const config = {
+              appId,
+              appName,
+              webDir: "dist",
+              server: { androidScheme: "https", cleartext: false },
+              android: { allowMixedContent: false }
+            };
+            fs.writeFileSync("capacitor.config.json", JSON.stringify(config, null, 2) + "\n", "utf8");
+          '
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+          npx cap sync android
+
+      - name: Compile Android APK (Gradle)
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Stage APK artifact
+        run: |
+          mkdir -p build-artifacts/android
+          APK_SRC=$(find android/app/build/outputs/apk/debug -name "*.apk" | head -n 1)
+          if [ -z "$APK_SRC" ]; then
+            echo "Erro: nenhum APK encontrado após ./gradlew assembleDebug"
+            exit 1
+          fi
+          cp "$APK_SRC" "build-artifacts/android/apr-digital-pro-android.apk"
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: apr-digital-android-apk
+          path: build-artifacts/android/apr-digital-pro-android.apk
+          retention-days: 14
+
+  build-ios:
+    name: Build iOS Archive (Capacitor + Xcode)
+    if: ${{ inputs.platform == 'ios' || inputs.platform == 'both' }}
+    runs-on: macos-latest
+    env:
+      VITE_API_BASE_URL: ${{ inputs.server_url || vars.VITE_API_BASE_URL || secrets.VITE_API_BASE_URL }}
+      VITE_REQUIRE_ACTIVATION: ${{ inputs.require_activation || vars.VITE_REQUIRE_ACTIVATION || 'true' }}
+      CAP_APP_NAME: ${{ inputs.app_name || vars.CAP_APP_NAME || 'APR Digital Pro' }}
+      CAP_APP_ID: ${{ inputs.app_id || vars.CAP_APP_ID || 'br.com.infolic.aprdigital' }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install project dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Install Capacitor iOS toolchain
+        run: |
+          npm install --no-save --no-audit --no-fund @capacitor/core @capacitor/ios
+          npm install --no-save --no-audit --no-fund -D @capacitor/cli
+
+      - name: Build web bundle for mobile
+        run: npm run build
+
+      - name: Configure and sync Capacitor iOS project
+        run: |
+          rm -f capacitor.config.ts
+          node --input-type=commonjs -e '
+            const fs = require("fs");
+            const appId = (process.env.CAP_APP_ID || "br.com.infolic.aprdigital").replace(/[^a-zA-Z0-9._]/g, "");
+            const appName = (process.env.CAP_APP_NAME || "APR Digital Pro").replace(/["\\]/g, "").slice(0, 60);
+            const config = {
+              appId,
+              appName,
+              webDir: "dist",
+              server: { androidScheme: "https", cleartext: false }
+            };
+            fs.writeFileSync("capacitor.config.json", JSON.stringify(config, null, 2) + "\n", "utf8");
+          '
+          if [ ! -d "ios" ]; then
+            npx cap add ios
+          fi
+          npx cap sync ios
+
+      - name: Build unsigned iOS archive (Xcode)
+        working-directory: ios/App
+        run: |
+          xcodebuild \
+            -workspace App.xcworkspace \
+            -scheme App \
+            -configuration Release \
+            -sdk iphoneos \
+            -archivePath "$GITHUB_WORKSPACE/build-artifacts/ios/APR-Digital-Pro.xcarchive" \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            archive
+
+      - name: Upload iOS Archive artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: apr-digital-ios-xcarchive
+          path: build-artifacts/ios/APR-Digital-Pro.xcarchive
+          retention-days: 14
