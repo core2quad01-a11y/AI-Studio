@@ -49,6 +49,7 @@ jobs:
     if: ${{ (inputs.platform || 'android') == 'android' || inputs.platform == 'both' }}
     runs-on: ubuntu-latest
     env:
+      CI: 'true'
       VITE_API_BASE_URL: ${{ inputs.server_url || vars.VITE_API_BASE_URL || secrets.VITE_API_BASE_URL }}
       VITE_REQUIRE_ACTIVATION: ${{ inputs.require_activation || vars.VITE_REQUIRE_ACTIVATION || 'true' }}
       CAP_APP_NAME: ${{ inputs.app_name || vars.CAP_APP_NAME || 'APR Digital Pro' }}
@@ -70,12 +71,12 @@ jobs:
           java-version: '21'
 
       - name: Install project dependencies
-        run: npm install --no-audit --no-fund
+        run: npm install --legacy-peer-deps --no-audit --no-fund
 
       - name: Install Capacitor Android toolchain
         run: |
-          npm install --no-save --no-audit --no-fund @capacitor/core @capacitor/android
-          npm install --no-save --no-audit --no-fund -D @capacitor/cli
+          npm install --legacy-peer-deps --no-save --no-audit --no-fund @capacitor/core @capacitor/android
+          npm install --legacy-peer-deps --no-save --no-audit --no-fund -D @capacitor/cli
 
       - name: Build web bundle for mobile
         run: npm run build
@@ -129,6 +130,7 @@ jobs:
     if: ${{ inputs.platform == 'ios' || inputs.platform == 'both' }}
     runs-on: macos-latest
     env:
+      CI: 'true'
       VITE_API_BASE_URL: ${{ inputs.server_url || vars.VITE_API_BASE_URL || secrets.VITE_API_BASE_URL }}
       VITE_REQUIRE_ACTIVATION: ${{ inputs.require_activation || vars.VITE_REQUIRE_ACTIVATION || 'true' }}
       CAP_APP_NAME: ${{ inputs.app_name || vars.CAP_APP_NAME || 'APR Digital Pro' }}
@@ -144,12 +146,12 @@ jobs:
           node-version: '22'
 
       - name: Install project dependencies
-        run: npm install --no-audit --no-fund
+        run: npm install --legacy-peer-deps --no-audit --no-fund
 
       - name: Install Capacitor iOS toolchain
         run: |
-          npm install --no-save --no-audit --no-fund @capacitor/core @capacitor/ios
-          npm install --no-save --no-audit --no-fund -D @capacitor/cli
+          npm install --legacy-peer-deps --no-save --no-audit --no-fund @capacitor/core @capacitor/ios
+          npm install --legacy-peer-deps --no-save --no-audit --no-fund -D @capacitor/cli
 
       - name: Build web bundle for mobile
         run: npm run build
