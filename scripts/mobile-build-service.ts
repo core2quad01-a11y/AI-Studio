@@ -547,8 +547,12 @@ function isSafeRelativeRepoPath(relPath: string): boolean {
     return false;
   }
   const segments = normalized.split('/');
+  // Block runtime persistence directory at repo root (`data/`), while allowing source modules under `src/data/`
+  if (segments[0] === 'data') {
+    return false;
+  }
   for (const seg of segments) {
-    if (!seg || seg === 'node_modules' || seg === 'dist' || seg === 'data' || seg === '.git' || seg === '.aistudio') {
+    if (!seg || seg === 'node_modules' || seg === 'dist' || seg === '.git' || seg === '.aistudio') {
       return false;
     }
     if (seg.startsWith('.env') && seg !== '.env.example') {
