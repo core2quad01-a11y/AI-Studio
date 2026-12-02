@@ -27,7 +27,13 @@ import type {
   AdminAuthStatus,
   GithubBuildDiagnosticReport,
 } from '../types/apr';
-import {apiUrl, buildApiHeaders, setRuntimeAdminToken} from '../utils/api';
+import {
+  apiUrl,
+  buildApiHeaders,
+  getApiBaseUrl,
+  isAiStudioPrivatePreviewUrl,
+  setRuntimeAdminToken,
+} from '../utils/api';
 import {DashboardStats} from './DashboardStats';
 import {MobileBuildPanel} from './MobileBuildPanel';
 import {ScheduledBackupPanel} from './ScheduledBackupPanel';
@@ -369,7 +375,13 @@ export const AdminLicenseDashboard: React.FC<AdminLicenseDashboardProps> = ({
       await fetchAuthStatus();
       await fetchOverview(data.token);
     } catch {
-      setAuthError('Erro de conexão com o servidor.');
+      if (isAiStudioPrivatePreviewUrl(getApiBaseUrl())) {
+        setAuthError(
+          'Erro de conexão: este APK está apontando para o link privado do AI Studio (ais-dev/ais-pre), que exige login Google e bloqueia o celular. Publique o app (Deploy) e use a URL pública do servidor.',
+        );
+      } else {
+        setAuthError('Erro de conexão com o servidor.');
+      }
     } finally {
       setSubmittingAuth(false);
     }
