@@ -73,10 +73,8 @@ jobs:
       - name: Install project dependencies
         run: npm install --legacy-peer-deps --no-audit --no-fund
 
-      - name: Install Capacitor Android toolchain
-        run: |
-          npm install --legacy-peer-deps --no-save --no-audit --no-fund @capacitor/core @capacitor/android
-          npm install --legacy-peer-deps --no-save --no-audit --no-fund -D @capacitor/cli
+      - name: Install Capacitor 7 Android toolchain
+        run: npm install --legacy-peer-deps --no-save --no-audit --no-fund @capacitor/core@7 @capacitor/android@7 @capacitor/cli@7
 
       - name: Build web bundle for mobile
         run: npm run build
@@ -106,7 +104,7 @@ jobs:
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug
+          ./gradlew assembleDebug --no-daemon --stacktrace
 
       - name: Stage APK artifact
         run: |
@@ -148,10 +146,8 @@ jobs:
       - name: Install project dependencies
         run: npm install --legacy-peer-deps --no-audit --no-fund
 
-      - name: Install Capacitor iOS toolchain
-        run: |
-          npm install --legacy-peer-deps --no-save --no-audit --no-fund @capacitor/core @capacitor/ios
-          npm install --legacy-peer-deps --no-save --no-audit --no-fund -D @capacitor/cli
+      - name: Install Capacitor 7 iOS toolchain
+        run: npm install --legacy-peer-deps --no-save --no-audit --no-fund @capacitor/core@7 @capacitor/ios@7 @capacitor/cli@7
 
       - name: Build web bundle for mobile
         run: npm run build
