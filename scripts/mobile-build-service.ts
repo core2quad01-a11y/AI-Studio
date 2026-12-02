@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import {fileURLToPath} from 'url';
@@ -539,33 +540,6 @@ const BLOCKED_EXTENSIONS = ['.key', '.pem', '.p12', '.jks', '.keystore', '.tmp',
 const MAX_SYNC_FILES = 250;
 const MAX_SYNC_FILE_BYTES = 5 * 1024 * 1024;
 
-const TEXT_EXTENSIONS = new Set([
-  '.ts',
-  '.tsx',
-  '.js',
-  '.jsx',
-  '.mjs',
-  '.cjs',
-  '.json',
-  '.yml',
-  '.yaml',
-  '.html',
-  '.css',
-  '.md',
-  '.txt',
-  '.svg',
-  '.xml',
-  '.example',
-  '.gitignore',
-]);
-
-function isTextRepoFile(repoPath: string): boolean {
-  const base = path.posix.basename(repoPath).toLowerCase();
-  if (base === '.gitignore' || base === '.env.example' || base === 'license') return true;
-  const ext = path.posix.extname(base);
-  return TEXT_EXTENSIONS.has(ext);
-}
-
 function isSafeRelativeRepoPath(relPath: string): boolean {
   const normalized = relPath.replace(/\\/g, '/');
   if (!normalized || normalized.startsWith('/') || normalized.includes('..')) return false;
@@ -631,11 +605,131 @@ function collectAllowlistedProjectFiles(): Array<{repoPath: string; fullPath: st
   return collected;
 }
 
+const WORKFLOW_REPO_PATH = '.github/workflows/mobile-build.yml';
+
+function computeGitBlobSha(content: Buffer): string {
+  const header = Buffer.from(`blob ${content.length}\0`, 'utf8');
+  return crypto.createHash('sha1').update(header).update(content).digest('hex');
+}
+
+function encodeRepoContentPath(repoPath: string): string {
+  return repoPath
+    .split('/')
+    .filter(Boolean)
+    .map((segment) => encodeURIComponent(segment))
+    .join('/');
+}
+
+async function fetchExistingContentSha(
+  repoBase: string,
+  repoPath: string,
+  branch: string,
+): Promise<{sha: string | null; status: number}> {
+  const encodedPath = encodeRepoContentPath(repoPath);
+  const url = `${repoBase}/contents/${encodedPath}?ref=${encodeURIComponent(branch)}`;
+  const resp = await fetch(url, {headers: buildGithubHeaders()});
+  if (resp.status === 404 || resp.status === 409) {
+    return {sha: null, status: resp.status};
+  }
+  if (!resp.ok) {
+    return {sha: null, status: resp.status};
+  }
+  const data = (await resp.json().catch(() => ({}))) as {sha?: unknown};
+  return {
+    sha: typeof data.sha === 'string' && data.sha.trim() ? data.sha.trim() : null,
+    status: resp.status,
+  };
+}
+
+async function upsertGithubContentFile(params: {
+  repoBase: string;
+  repoPath: string;
+  branch: string;
+  contentBuffer: Buffer;
+  commitMessage: string;
+  jsonHeaders: Record<string, string>;
+  knownSha?: string | null;
+  forceFetchSha?: boolean;
+}): Promise<
+  | {ok: true; commitSha: string; fileSha: string; created: boolean}
+  | {ok: false; statusCode: number; error: string}
+> {
+  const {repoBase, repoPath, branch, contentBuffer, commitMessage, jsonHeaders} = params;
+  const encodedPath = encodeRepoContentPath(repoPath);
+  const contentUrl = `${repoBase}/contents/${encodedPath}`;
+  const contentBase64 = contentBuffer.toString('base64');
+
+  let existingSha: string | null = params.knownSha ?? null;
+  if (params.forceFetchSha || existingSha === undefined) {
+    const lookedUp = await fetchExistingContentSha(repoBase, repoPath, branch);
+    existingSha = lookedUp.sha;
+  }
+
+  const sendPut = async (shaToUse: string | null) => {
+    const payload: Record<string, unknown> = {
+      message: commitMessage,
+      content: contentBase64,
+      branch,
+    };
+    if (shaToUse) {
+      payload.sha = shaToUse;
+    }
+    return fetch(contentUrl, {
+      method: 'PUT',
+      headers: jsonHeaders,
+      body: JSON.stringify(payload),
+    });
+  };
+
+  let putResp = await sendPut(existingSha);
+
+  // Retry once on SHA mismatch / branch inconsistency (409 Conflict or 422 "sha wasn't supplied")
+  if (putResp.status === 409 || putResp.status === 422) {
+    const refreshed = await fetchExistingContentSha(repoBase, repoPath, branch);
+    if (refreshed.sha !== existingSha) {
+      existingSha = refreshed.sha;
+      putResp = await sendPut(existingSha);
+    }
+  }
+
+  if (!putResp.ok) {
+    const errText = await putResp.text().catch(() => '');
+    const isWorkflowFile = repoPath === WORKFLOW_REPO_PATH || repoPath.startsWith('.github/workflows/');
+    const isPermissionError =
+      putResp.status === 401 ||
+      putResp.status === 403 ||
+      (putResp.status === 404 && isWorkflowFile) ||
+      errText.toLowerCase().includes('workflow');
+
+    return {
+      ok: false,
+      statusCode: putResp.status >= 400 && putResp.status < 600 ? putResp.status : 502,
+      error: isPermissionError
+        ? isWorkflowFile
+          ? 'O GitHub bloqueou a gravação de .github/workflows/mobile-build.yml via PUT porque o GITHUB_TOKEN precisa das permissões "repo" e "workflow" (Token Classic) ou "Contents + Workflows: Read and write" (Fine-grained). Atualize GITHUB_TOKEN em Settings -> Secrets.'
+          : `GITHUB_TOKEN sem permissão para gravar "${repoPath}" (HTTP ${putResp.status}). Verifique os escopos "repo" e "workflow".`
+        : `Erro ao gravar "${repoPath}" via PUT (HTTP ${putResp.status}): ${errText.slice(0, 160)}`,
+    };
+  }
+
+  const putData = (await putResp.json().catch(() => ({}))) as {
+    commit?: {sha?: string};
+    content?: {sha?: string};
+  };
+
+  return {
+    ok: true,
+    commitSha: putData.commit?.sha || '',
+    fileSha: putData.content?.sha || '',
+    created: !existingSha,
+  };
+}
+
 export async function syncProjectToGithubRepo(
   cfg: MobileBuildEnvConfig,
   requestedBranch?: string,
 ): Promise<
-  | {ok: true; branch: string; commitSha: string; filesCount: number; repoUrl: string}
+  | {ok: true; branch: string; commitSha: string; filesCount: number; workflowUpdated: boolean; repoUrl: string}
   | {ok: false; statusCode: number; error: string}
 > {
   if (!cfg.configured) {
@@ -654,7 +748,7 @@ export async function syncProjectToGithubRepo(
     'Content-Type': 'application/json',
   };
 
-  // 1. Verify repository access and detect default branch
+  // 1. Verify repository existence via GitHub REST API (GET /repos/{owner}/{repo})
   const repoResp = await fetch(repoBase, {headers: buildGithubHeaders()});
   if (!repoResp.ok) {
     const errText = await repoResp.text().catch(() => '');
@@ -674,237 +768,101 @@ export async function syncProjectToGithubRepo(
       ? candidateBranch
       : 'main';
 
-  // 2. Get current HEAD commit SHA (or initialize if repository is empty)
-  let parentCommitSha: string | null = null;
-  let baseTreeSha: string | null = null;
+  const workflowAbsPath = path.resolve(ROOT_DIR, '.github', 'workflows', 'mobile-build.yml');
+  if (!workflowAbsPath.startsWith(ROOT_DIR + path.sep) || !fs.existsSync(workflowAbsPath)) {
+    return {
+      ok: false,
+      statusCode: 500,
+      error: 'Arquivo local .github/workflows/mobile-build.yml não encontrado no servidor.',
+    };
+  }
 
-  const refUrl = `${repoBase}/git/ref/heads/${encodeURIComponent(branch)}`;
-  let refResp = await fetch(refUrl, {headers: buildGithubHeaders()});
+  // 2. Force create or overwrite `.github/workflows/mobile-build.yml` via PUT (Create or update file contents)
+  //    Never uses PATCH on branch refs — works even if the repo is empty or the branch state is inconsistent.
+  const workflowBuffer = fs.readFileSync(workflowAbsPath);
+  console.info(
+    `[GITHUB SYNC] Forçando gravação via PUT de ${WORKFLOW_REPO_PATH} em ${cfg.owner}/${cfg.repo}@${branch}...`,
+  );
+  const workflowPut = await upsertGithubContentFile({
+    repoBase,
+    repoPath: WORKFLOW_REPO_PATH,
+    branch,
+    contentBuffer: workflowBuffer,
+    commitMessage: 'ci: criar/atualizar workflow mobile-build.yml via PUT',
+    jsonHeaders,
+    forceFetchSha: true,
+  });
 
-  if (refResp.status === 409 || refResp.status === 404) {
-    // Initialize empty repo with README.md so Git Data API blobs/trees/commits can proceed
-    const initResp = await fetch(`${repoBase}/contents/README.md`, {
-      method: 'PUT',
-      headers: jsonHeaders,
-      body: JSON.stringify({
-        message: 'chore: inicializar repositório APR Digital Pro Telecom',
-        content: Buffer.from('# APR Digital Pro Telecom\n', 'utf8').toString('base64'),
-        branch,
-      }),
-    });
-    if (!initResp.ok && initResp.status !== 422) {
-      const initErr = await initResp.text().catch(() => '');
-      return {
-        ok: false,
-        statusCode: initResp.status >= 400 && initResp.status < 600 ? initResp.status : 502,
-        error:
-          initResp.status === 403 || initResp.status === 401
-            ? 'Seu GITHUB_TOKEN não tem permissão para gravar arquivos neste repositório (HTTP 403). Gere um Token Classic marcando "repo" e "workflow" (ou libere Contents, Actions e Workflows: Read and write no Fine-grained) e atualize GITHUB_TOKEN em Settings -> Secrets.'
-            : `Não foi possível inicializar a branch "${branch}" (HTTP ${initResp.status}): ${initErr.slice(0, 140)}`,
+  if (!workflowPut.ok) {
+    return workflowPut;
+  }
+
+  let lastCommitSha = workflowPut.commitSha;
+  let updatedCount = 1;
+
+  // 3. Inspect remote file tree (read-only) to sync only missing/changed allowlisted project files via PUT
+  const remoteShaMap = new Map<string, string>();
+  try {
+    const treeResp = await fetch(
+      `${repoBase}/git/trees/${encodeURIComponent(branch)}?recursive=1`,
+      {headers: buildGithubHeaders()},
+    );
+    if (treeResp.ok) {
+      const treeData = (await treeResp.json().catch(() => ({}))) as {
+        tree?: Array<{path?: string; type?: string; sha?: string}>;
       };
-    }
-
-    if (initResp.ok) {
-      const initData = (await initResp.json().catch(() => ({}))) as {
-        commit?: {sha?: string; tree?: {sha?: string}};
-      };
-      if (initData.commit?.sha) {
-        parentCommitSha = initData.commit.sha;
-        baseTreeSha = initData.commit.tree?.sha || null;
+      for (const item of treeData.tree || []) {
+        if (item.type === 'blob' && typeof item.path === 'string' && typeof item.sha === 'string') {
+          remoteShaMap.set(item.path, item.sha);
+        }
       }
     }
-
-    if (!parentCommitSha) {
-      for (let attempt = 0; attempt < 3; attempt++) {
-        await new Promise((r) => setTimeout(r, 600));
-        refResp = await fetch(refUrl, {headers: buildGithubHeaders()});
-        if (refResp.ok) break;
-      }
-    }
+  } catch {
+    // Non-fatal: if tree lookup fails, fall back to individual content PUT checks below
   }
 
-  if (!parentCommitSha) {
-    if (!refResp.ok) {
-      const errText = await refResp.text().catch(() => '');
-      return {
-        ok: false,
-        statusCode: refResp.status >= 400 && refResp.status < 600 ? refResp.status : 502,
-        error: `Não foi possível ler a branch "${branch}" no GitHub (HTTP ${refResp.status}): ${errText.slice(0, 140)}`,
-      };
-    }
-
-    const refData = (await refResp.json()) as {object?: {sha?: string}};
-    parentCommitSha = refData.object?.sha || null;
-    if (!parentCommitSha) {
-      return {ok: false, statusCode: 502, error: 'Commit inicial da branch não encontrado no GitHub.'};
-    }
-  }
-
-  if (!baseTreeSha) {
-    const commitInfoResp = await fetch(`${repoBase}/git/commits/${encodeURIComponent(parentCommitSha)}`, {
-      headers: buildGithubHeaders(),
-    });
-    if (commitInfoResp.ok) {
-      const commitInfo = (await commitInfoResp.json()) as {tree?: {sha?: string}};
-      baseTreeSha = commitInfo.tree?.sha || null;
-    }
-  }
-
-  // 3. Collect strictly allowlisted source files (never .env, never data/, never secrets)
-  const files = collectAllowlistedProjectFiles();
-  if (files.length === 0) {
-    return {ok: false, statusCode: 500, error: 'Nenhum arquivo de projeto encontrado para sincronizar.'};
-  }
-
-  // 4. Build Git tree entries:
-  //    - UTF-8 text files go INLINE via `content` in POST /git/trees (zero extra HTTP calls!)
-  //    - Binary files (PNG icons/images) upload via POST /git/blobs in small batches of 3
-  const treeEntries: Array<
-    | {path: string; mode: '100644'; type: 'blob'; content: string}
-    | {path: string; mode: '100644'; type: 'blob'; sha: string}
-  > = [];
-
-  const binaryFiles: Array<{repoPath: string; fullPath: string}> = [];
-  for (const f of files) {
-    if (isTextRepoFile(f.repoPath)) {
-      const textContent = fs.readFileSync(f.fullPath, 'utf8');
-      treeEntries.push({
-        path: f.repoPath,
-        mode: '100644',
-        type: 'blob',
-        content: textContent,
-      });
-    } else {
-      binaryFiles.push(f);
+  const allFiles = collectAllowlistedProjectFiles().filter((f) => f.repoPath !== WORKFLOW_REPO_PATH);
+  const changedFiles: Array<{repoPath: string; fullPath: string; buffer: Buffer; remoteSha: string | null}> = [];
+  for (const f of allFiles) {
+    const buf = fs.readFileSync(f.fullPath);
+    const localSha = computeGitBlobSha(buf);
+    const remoteSha = remoteShaMap.get(f.repoPath) ?? null;
+    if (remoteSha !== localSha) {
+      changedFiles.push({repoPath: f.repoPath, fullPath: f.fullPath, buffer: buf, remoteSha});
     }
   }
 
   console.info(
-    `[GITHUB SYNC] Preparando envio para ${cfg.owner}/${cfg.repo}@${branch}: ${treeEntries.length} arquivos texto inline + ${binaryFiles.length} arquivos binários.`,
+    `[GITHUB SYNC] ${WORKFLOW_REPO_PATH} gravado via PUT (${workflowPut.created ? 'criado' : 'sobrescrito'}). Arquivos restantes alterados/ausentes: ${changedFiles.length}/${allFiles.length}.`,
   );
 
-  const batchSize = 3;
-  for (let i = 0; i < binaryFiles.length; i += batchSize) {
-    const slice = binaryFiles.slice(i, i + batchSize);
-    try {
-      const results = await Promise.all(
-        slice.map(async (f) => {
-          const contentBase64 = fs.readFileSync(f.fullPath).toString('base64');
-          const blobResp = await fetch(`${repoBase}/git/blobs`, {
-            method: 'POST',
-            headers: jsonHeaders,
-            body: JSON.stringify({content: contentBase64, encoding: 'base64'}),
-          });
-          if (!blobResp.ok) {
-            const txt = await blobResp.text().catch(() => '');
-            const err = new Error(
-              blobResp.status === 403 || blobResp.status === 401
-                ? 'GITHUB_TOKEN sem permissão de escrita no repositório (HTTP 403). Crie um Token Classic marcando "repo" e "workflow" e atualize GITHUB_TOKEN em Settings -> Secrets.'
-                : `HTTP ${blobResp.status} ao enviar ${f.repoPath}: ${txt.slice(0, 120)}`,
-            ) as Error & {statusCode?: number};
-            err.statusCode = blobResp.status;
-            throw err;
-          }
-          const blobData = (await blobResp.json()) as {sha?: string};
-          if (!blobData.sha) {
-            throw new Error(`SHA do blob ausente para ${f.repoPath}`);
-          }
-          return {
-            path: f.repoPath,
-            mode: '100644' as const,
-            type: 'blob' as const,
-            sha: blobData.sha,
-          };
-        }),
-      );
-      treeEntries.push(...results);
-    } catch (err) {
-      const typedErr = err as Error & {statusCode?: number};
-      return {
-        ok: false,
-        statusCode:
-          typedErr.statusCode && typedErr.statusCode >= 400 && typedErr.statusCode < 600
-            ? typedErr.statusCode
-            : 502,
-        error: typedErr.message || 'Erro ao enviar arquivos binários para o GitHub.',
-      };
+  // Sequential PUT calls avoid GitHub branch HEAD race conflicts (409)
+  for (const file of changedFiles) {
+    const putRes = await upsertGithubContentFile({
+      repoBase,
+      repoPath: file.repoPath,
+      branch,
+      contentBuffer: file.buffer,
+      commitMessage: `chore: sincronizar ${file.repoPath}`,
+      jsonHeaders,
+      knownSha: file.remoteSha,
+      forceFetchSha: remoteShaMap.size === 0,
+    });
+    if (!putRes.ok) {
+      return putRes;
     }
-  }
-
-  // 5. Create Git tree
-  const treePayload: Record<string, unknown> = {tree: treeEntries};
-  if (baseTreeSha) {
-    treePayload.base_tree = baseTreeSha;
-  }
-  const treeResp = await fetch(`${repoBase}/git/trees`, {
-    method: 'POST',
-    headers: jsonHeaders,
-    body: JSON.stringify(treePayload),
-  });
-  if (!treeResp.ok) {
-    const errText = await treeResp.text().catch(() => '');
-    return {
-      ok: false,
-      statusCode: treeResp.status >= 400 && treeResp.status < 600 ? treeResp.status : 502,
-      error: `Erro ao montar árvore Git (HTTP ${treeResp.status}): ${errText.slice(0, 160)}`,
-    };
-  }
-  const treeData = (await treeResp.json()) as {sha?: string};
-  if (!treeData.sha) {
-    return {ok: false, statusCode: 502, error: 'GitHub não retornou SHA da árvore Git.'};
-  }
-
-  // 6. Create commit
-  const newCommitResp = await fetch(`${repoBase}/git/commits`, {
-    method: 'POST',
-    headers: jsonHeaders,
-    body: JSON.stringify({
-      message: `chore: sincronizar código e workflow mobile (${files.length} arquivos)`,
-      tree: treeData.sha,
-      parents: [parentCommitSha],
-    }),
-  });
-  if (!newCommitResp.ok) {
-    const errText = await newCommitResp.text().catch(() => '');
-    return {
-      ok: false,
-      statusCode: newCommitResp.status >= 400 && newCommitResp.status < 600 ? newCommitResp.status : 502,
-      error: `Erro ao criar commit no GitHub (HTTP ${newCommitResp.status}): ${errText.slice(0, 160)}`,
-    };
-  }
-  const newCommit = (await newCommitResp.json()) as {sha?: string};
-  if (!newCommit.sha) {
-    return {ok: false, statusCode: 502, error: 'GitHub não retornou SHA do commit.'};
-  }
-
-  // 7. Update branch ref — GitHub REST API requires plural `/git/refs/heads/{branch}` for PATCH
-  //    (whereas GET uses singular `/git/ref/heads/{branch}`).
-  const updateRefUrl = `${repoBase}/git/refs/heads/${encodeURIComponent(branch)}`;
-  const updateRefResp = await fetch(updateRefUrl, {
-    method: 'PATCH',
-    headers: jsonHeaders,
-    body: JSON.stringify({sha: newCommit.sha, force: false}),
-  });
-  if (!updateRefResp.ok) {
-    const errText = await updateRefResp.text().catch(() => '');
-    const isWorkflowScopeError =
-      updateRefResp.status === 403 ||
-      updateRefResp.status === 422 ||
-      errText.toLowerCase().includes('workflow');
-    return {
-      ok: false,
-      statusCode: updateRefResp.status >= 400 && updateRefResp.status < 600 ? updateRefResp.status : 502,
-      error: isWorkflowScopeError
-        ? 'O GitHub bloqueou o envio do arquivo .github/workflows/mobile-build.yml porque o GITHUB_TOKEN precisa das permissões "repo" e "workflow" (Token Classic) ou "Contents + Workflows: Read and write" (Fine-grained). Atualize o GITHUB_TOKEN em Settings -> Secrets e tente novamente.'
-        : `Erro ao atualizar branch "${branch}" (HTTP ${updateRefResp.status}): ${errText.slice(0, 160)}`,
-    };
+    if (putRes.commitSha) {
+      lastCommitSha = putRes.commitSha;
+    }
+    updatedCount += 1;
   }
 
   return {
     ok: true,
     branch,
-    commitSha: newCommit.sha,
-    filesCount: files.length,
+    commitSha: lastCommitSha,
+    filesCount: updatedCount,
+    workflowUpdated: true,
     repoUrl:
       typeof repoMeta.html_url === 'string' && repoMeta.html_url.startsWith('https://github.com/')
         ? repoMeta.html_url
