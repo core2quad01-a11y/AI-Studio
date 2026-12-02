@@ -19,7 +19,12 @@ import type {
   GithubBuildDiagnosticReport,
   MobileBuildPlatform,
 } from '../types/apr';
-import {apiUrl, buildApiHeaders, setRuntimeAdminToken} from '../utils/api';
+import {
+  apiUrl,
+  buildApiHeaders,
+  isAiStudioPrivatePreviewUrl,
+  setRuntimeAdminToken,
+} from '../utils/api';
 
 interface MobileBuildPanelProps {
   adminToken: string;
@@ -117,7 +122,9 @@ export const MobileBuildPanel: React.FC<MobileBuildPanelProps> = ({
   const [appName, setAppName] = useState('APR Digital Pro');
   const [appId, setAppId] = useState('br.com.infolic.aprdigital');
   const [gitRef, setGitRef] = useState('main');
-  const [requireActivation, setRequireActivation] = useState(true);
+  const [requireActivation, setRequireActivation] = useState(
+    () => !isAiStudioPrivatePreviewUrl(defaultServerUrl),
+  );
 
   const [dispatching, setDispatching] = useState(false);
   const [syncingRepo, setSyncingRepo] = useState(false);
@@ -1405,6 +1412,27 @@ export const MobileBuildPanel: React.FC<MobileBuildPanelProps> = ({
             />
           </div>
         </div>
+
+        {isAiStudioPrivatePreviewUrl(serverUrl) && (
+          <div
+            role="alert"
+            className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950 space-y-1"
+          >
+            <p className="flex items-center gap-1.5 font-bold text-amber-900">
+              <AlertTriangle className="h-4 w-4 shrink-0 text-amber-700" />
+              <span>Atenção: link privado de pré-visualização do AI Studio (causa &quot;erro de servidor&quot; no APK)</span>
+            </p>
+            <p className="leading-relaxed">
+              Endereços <code className="font-mono">ais-dev-*.run.app</code> e{' '}
+              <code className="font-mono">ais-pre-*.run.app</code> exigem login Google no navegador e bloqueiam conexões vindas de um APK instalado no celular.
+            </p>
+            <p className="leading-relaxed">
+              <strong>Para usar o APK agora no celular sem erro:</strong> deixe a opção{' '}
+              <em>&quot;Exigir chave de ativação&quot;</em> <strong>desmarcada</strong> (modo offline completo no celular).{' '}
+              <strong>Para sincronizar com nuvem e e-mail pelo APK:</strong> publique o servidor em uma URL pública (botão <strong>Deploy</strong> do AI Studio ou Render/Railway) e cole a URL pública no campo <em>URL HTTPS do Servidor</em> acima.
+            </p>
+          </div>
+        )}
 
         <div className="flex flex-wrap items-center justify-between gap-3">
           <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
