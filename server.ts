@@ -2997,8 +2997,56 @@ async function startServer(): Promise<void> {
   if (process.env.NODE_ENV !== 'production') {
     const {createServer: createViteServer} = await import('vite');
     const vite = await createViteServer({
-      server: {middlewareMode: true},
+      server: {
+        middlewareMode: true,
+        ws: false,
+        hmr: false,
+      },
       appType: 'spa',
+    });
+    // Serve a WebSocket-free /@vite/client shim when HMR is disabled so CSS injection works
+    // without triggering failing wss://...:24678 WebSocket errors behind the preview proxy.
+    app.get('/@vite/client', (_req: Request, res: Response) => {
+      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(
+        [
+          'const sheetsMap = new Map();',
+          'let lastInsertedStyle;',
+          'export function updateStyle(id, content) {',
+          '  let style = sheetsMap.get(id);',
+          '  if (!style) {',
+          '    style = document.createElement("style");',
+          '    style.setAttribute("type", "text/css");',
+          '    style.setAttribute("data-vite-dev-id", id);',
+          '    style.textContent = content;',
+          '    if (!lastInsertedStyle) {',
+          '      document.head.appendChild(style);',
+          '      setTimeout(() => { lastInsertedStyle = undefined; }, 0);',
+          '    } else {',
+          '      lastInsertedStyle.insertAdjacentElement("afterend", style);',
+          '    }',
+          '    lastInsertedStyle = style;',
+          '  } else if (style.textContent !== content) {',
+          '    style.textContent = content;',
+          '  }',
+          '  sheetsMap.set(id, style);',
+          '}',
+          'export function removeStyle(id) {',
+          '  const style = sheetsMap.get(id);',
+          '  if (style) {',
+          '    style.remove();',
+          '    sheetsMap.delete(id);',
+          '  }',
+          '}',
+          'export function createHotContext() {',
+          '  return { data: {}, accept() {}, acceptExports() {}, dispose() {}, prune() {}, decline() {}, invalidate() {}, on() {}, off() {}, send() {} };',
+          '}',
+          'export function injectQuery(url) { return url; }',
+          'export class ErrorOverlay extends HTMLElement {}',
+          '',
+        ].join('\n'),
+      );
     });
     app.use(vite.middlewares);
   } else if (fs.existsSync(DIST_DIR)) {
