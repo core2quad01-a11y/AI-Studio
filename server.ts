@@ -2269,8 +2269,9 @@ async function startServer(): Promise<void> {
         branch: result.branch,
         commitSha: result.commitSha,
         filesCount: result.filesCount,
+        workflowUpdated: result.workflowUpdated,
         repoUrl: result.repoUrl,
-        message: `${result.filesCount} arquivos (incluindo .github/workflows/mobile-build.yml) enviados para ${cfg.owner}/${cfg.repo} na branch "${result.branch}". Agora clique em "Gerar APK na Nuvem"!`,
+        message: `.github/workflows/mobile-build.yml gravado via PUT (${result.filesCount} arquivo(s) atualizado(s) em ${cfg.owner}/${cfg.repo} na branch "${result.branch}"). Agora clique em "Gerar APK na Nuvem"!`,
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Erro inesperado ao sincronizar repositório GitHub.';
